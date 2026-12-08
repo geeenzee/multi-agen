@@ -1,0 +1,66 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'id.multiagen.app'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'id.multiagen.app'
+        minSdk 24
+        targetSdk 36
+        versionCode 6
+        versionName '1.0.5'
+    }
+
+    // Debug: ditandatangani keystore debug proyek (debug.keystore,
+    // password standar "android") supaya build bisa diperbarui timpa.
+    // BUKAN keystore release — lihat BUILD-LOG.md.
+    signingConfigs {
+        debug {
+            storeFile file('../debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+            signingConfig signingConfigs.debug
+        }
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    splits {
+        abi {
+            enable true
+            reset()
+            include 'arm64-v8a', 'armeabi-v7a'
+            universalApk false
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+}
+
+// kotlin-stdlib 1.8.22 (via AppCompat) already contains the jdk7/jdk8
+// classes; the old 1.6.21 jdk7/jdk8 modules duplicate them.
+configurations.all {
+    exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk7'
+    exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk8'
+}

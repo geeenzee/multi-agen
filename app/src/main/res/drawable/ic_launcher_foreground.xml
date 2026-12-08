@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Huruf M putih + dua titik (percakapan multi-akun) -->
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF"
+        android:strokeWidth="7" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M28,76 V34 L54,58 L80,34 V76" />
+    <path android:fillColor="#22C55E"
+        android:pathData="M30,84 m-6,0 a6,6 0 1,1 12,0 a6,6 0 1,1 -12,0" />
+    <path android:fillColor="#60A5FA"
+        android:pathData="M78,84 m-6,0 a6,6 0 1,1 12,0 a6,6 0 1,1 -12,0" />
+</vector>
