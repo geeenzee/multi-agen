@@ -311,9 +311,19 @@ public final class Store {
         return arr.length() - 1;
     }
 
-    /** Hapus akun (slot 0 tidak bisa dihapus — hapus sesinya saja lewat ChatActivity). */
+    /**
+     * Hapus akun. v1.0.6: slot 0 BOLEH dihapus (dulu diblokir) —
+     * AccountSession.deleteAccount yang mengatur urutannya (sesi
+     * slot 0 tidak bisa dihapus dari dir "main" yang dipakai bersama,
+     * jadi akun yang geser ke slot 0 login lagi + flag clear-on-open).
+     * Entri array dihapus → nama slot di atasnya otomatis geser turun
+     * satu. Kuota / openedAccounts / pendingMessages / member grup
+     * digeser terpisah (moveQuota / shiftKeysAfterDelete /
+     * fixMembersForDeletedAccount) — array JSON ini tidak ikut geser
+     * sendiri karena kuncinya "provider:index".
+     */
     public static boolean deleteAccount(Context ctx, String providerId, int index) {
-        if (index <= 0) return false;
+        if (index < 0) return false;
         JSONObject root = read(ctx);
         JSONArray arr = accountsArr(root, providerId);
         if (index >= arr.length()) return false;
@@ -328,6 +338,141 @@ public final class Store {
         }
         write(ctx, root);
         return true;
+    }
+
+    /** Pindahkan kuota tersimpan dari slot `from` ke slot `to` (saat geser akun). */
+    public static void moveQuota(Context ctx, String providerId, int from, int to) {
+        if (from == to) return;
+        JSONObject root = read(ctx);
+        JSONObject all = root.optJSONObject("quota");
+        if (all == null) return;
+        JSONObject o = all.optJSONObject(quotaKey(providerId, from));
+        all.remove(quotaKey(providerId, to));
+        if (o != null) {
+            try { all.put(quotaKey(providerId, to), o); } catch (Exception ignored) {}
+        }
+        all.remove(quotaKey(providerId, from));
+        write(ctx, root);
+    }
+
+    /**
+     * v1.0.6 — setelah satu akun dihapus, geser kunci-kunci yang
+     * menunjuk slot di atasnya: "openedAccounts" (daftar akun yang
+     * tampil di Pesan/Kontak) dan "pendingMessages". Tanpa ini kartu
+     * akun yang dihapus TETAP TAMPIL sebagai hantu (bug yang sama
+     * seperti AI G sebelum v1.7.14 — openedAccounts tidak pernah
+     * diperbarui saat hapus akun).
+     */
+    public static void shiftKeysAfterDelete(Context ctx, String providerId, int deletedIndex) {
+        JSONObject root = read(ctx);
+        shiftKeyArray(root, "openedAccounts", providerId, deletedIndex);
+        shiftKeyArray(root, "pendingMessages", providerId, deletedIndex);
+        write(ctx, root);
+    }
+
+    /** Helper shiftKeysAfterDelete: kunci "provider:index" — yang dihapus dibuang, di atasnya -1. */
+    private static void shiftKeyArray(JSONObject root, String arrayKey,
+                                      String providerId, int deletedIndex) {
+        if (arrayKey.equals("pendingMessages")) {
+            // pendingMessages adalah JSONObject, bukan JSONArray.
+            JSONObject all = root.optJSONObject(arrayKey);
+            if (all == null) return;
+            JSONObject kept = new JSONObject();
+            Iterator<String> keys = all.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                String[] parts = key.split(":");
+                if (parts.length == 2 && providerId.equals(parts[0])) {
+                    try {
+                        int idx = Integer.parseInt(parts[1]);
+                        if (idx == deletedIndex) continue;
+                        if (idx > deletedIndex) {
+                            putQuiet(kept, providerId + ":" + (idx - 1), all.opt(key));
+                            continue;
+                        }
+                    } catch (Exception ignored) {}
+                }
+                putQuiet(kept, key, all.opt(key));
+            }
+            putQuiet(root, arrayKey, kept);
+            return;
+        }
+        JSONArray a = root.optJSONArray(arrayKey);
+        if (a == null) return;
+        JSONArray kept = new JSONArray();
+        for (int i = 0; i < a.length(); i++) {
+            String key = a.optString(i);
+            if (key == null) continue;
+            String[] parts = key.split(":");
+            if (parts.length == 2 && providerId.equals(parts[0])) {
+                try {
+                    int idx = Integer.parseInt(parts[1]);
+                    if (idx == deletedIndex) continue; // buang
+                    if (idx > deletedIndex) {
+                        kept.put(providerId + ":" + (idx - 1));
+                        continue;
+                    }
+                } catch (Exception ignored) {}
+            }
+            kept.put(key);
+        }
+        putQuiet(root, arrayKey, kept);
+    }
+
+    /**
+     * v1.0.6 — perbaiki member grup setelah satu akun dihapus
+     * (paritas GroupStore AI G v1.7.14). Member yang menunjuk akun
+     * yang dihapus dibuang; member provider yang sama dengan index
+     * di atasnya geser turun satu (mengikuti pergeseran slot),
+     * supaya grup tidak mengirim ke akun yang salah. Grup yang
+     * kehabisan member ikut dihapus (beserta pesannya).
+     */
+    public static void fixMembersForDeletedAccount(Context ctx, String siteId, int deletedIndex) {
+        JSONObject root = read(ctx);
+        JSONArray a = root.optJSONArray("groups");
+        if (a == null) return;
+        JSONArray kept = new JSONArray();
+        boolean changed = false;
+        java.util.List<String> emptiedIds = new java.util.ArrayList<>();
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject o = a.optJSONObject(i);
+            if (o == null) continue;
+            JSONArray ma = o.optJSONArray("members");
+            if (ma == null) { kept.put(o); continue; }
+            JSONArray nm = new JSONArray();
+            boolean groupChanged = false;
+            for (int j = 0; j < ma.length(); j++) {
+                String m = ma.optString(j);
+                String[] parts = m.split(":");
+                if (parts.length == 2 && siteId.equals(parts[0])) {
+                    try {
+                        int idx = Integer.parseInt(parts[1]);
+                        if (idx == deletedIndex) { groupChanged = true; continue; } // buang
+                        if (idx > deletedIndex) {
+                            nm.put(siteId + ":" + (idx - 1));
+                            groupChanged = true;
+                            continue;
+                        }
+                    } catch (Exception ignored) {}
+                }
+                nm.put(m);
+            }
+            if (nm.length() == 0) {
+                emptiedIds.add(o.optString("id", ""));
+                changed = true;
+                continue;
+            }
+            if (groupChanged) {
+                try { o.put("members", nm); } catch (Exception ignored) {}
+                changed = true;
+            }
+            kept.put(o);
+        }
+        if (!changed) return;
+        putQuiet(root, "groups", kept);
+        JSONObject msgs = root.optJSONObject("groupMessages");
+        if (msgs != null) for (String id : emptiedIds) msgs.remove(id);
+        write(ctx, root);
     }
 
     public static int getActiveAccount(Context ctx, String providerId) {

@@ -155,6 +155,124 @@ public final class AccountSession {
         deleteSnapshotFile(ctx, siteId, accountIndex);
     }
 
+    /**
+     * v1.0.6 — HAPUS AKUN (bukan cuma hapus sesi), paritas AI G
+     * v1.7.14. Menghapus slot akun dari Pesan + Kontak: sesi, nama,
+     * avatar, kuota ikut hilang; slot di atasnya geser turun satu
+     * supaya tidak ada lubang dan tidak ada akun yang tertukar;
+     * member grup ikut diperbaiki. Beda dengan deleteAccountDataDir
+     * (logout saja, slot tetap ada — dipakai dialog "Hapus sesi" di
+     * Saya).
+     *
+     * Urutan penting: (1) hapus data slot yang dihapus dulu (supaya
+     * jalur tujuan pergeseran kosong), (2) geser slot di atasnya
+     * naik (ascending), (3) baru kurangi count + betulkan active.
+     */
+    public static void deleteAccount(Context ctx, String siteId, int index) {
+        int count = Store.getAccountCount(ctx, siteId);
+        if (index < 0 || index >= count) return;
+        int active = Store.getActiveAccount(ctx, siteId);
+        // 1. Hapus data slot yang dihapus.
+        wipeSlot(ctx, siteId, index);
+        AvatarStore.deleteAvatar(ctx, siteId, index);
+        Store.clearQuota(ctx, siteId, index);
+        // 2. Geser slot di atasnya turun satu (sesi, snapshot, flag,
+        // kuota, avatar ikut akunnya; nama ikut lewat hapus array).
+        for (int i = index + 1; i < count; i++) moveSlot(ctx, siteId, i, i - 1);
+        // 3. Kurangi count (hapus entri array → nama geser); geser
+        // kunci opened/pending; perbaiki member grup; active ikut.
+        Store.deleteAccount(ctx, siteId, index);
+        Store.shiftKeysAfterDelete(ctx, siteId, index);
+        Store.fixMembersForDeletedAccount(ctx, siteId, index);
+        int newActive = active > index ? active - 1 : Math.min(active, count - 2);
+        Store.setActiveAccount(ctx, siteId, Math.max(0, newActive));
+        Log.i(TAG, "akun dihapus: " + siteId + ":" + index
+                + " (count " + count + " -> " + (count - 1) + ")");
+    }
+
+    /**
+     * Hapus data sesi satu slot (tanpa mengubah count). Index 0
+     * TIDAK PERNAH menghapus dir "main" (dipakai bersama semua
+     * akun-1) — pakai flag clear-on-open supaya dibersihkan saat
+     * situs itu dibuka lagi.
+     */
+    private static void wipeSlot(Context ctx, String siteId, int index) {
+        if (index <= 0) {
+            setClearOnOpen(ctx, siteId, 0);
+            deleteSnapshotFile(ctx, siteId, 0);
+        } else {
+            deleteAccountDataDir(ctx, siteId, index); // dir WebView + snapshot
+            // Flag lama slot ini jangan sampai kena akun yang geser ke slot ini.
+            //noinspection ResultOfMethodCallIgnored
+            clearFlagFile(ctx, siteId, index).delete();
+        }
+    }
+
+    /**
+     * Pindahkan SEMUA data slot `from` ke slot `to` (to = from - 1
+     * saat hapus akun): sesi WebView, snapshot cookie, flag
+     * clear-on-open, kuota, avatar. Kalau sesi tidak bisa dipindah
+     * (mis. dir tujuan masih dipakai proses lain), sesi akun itu
+     * dihapus saja — akun login lagi, tapi TIDAK BOLEH ada sesi yang
+     * nyasar ke slot yang salah.
+     */
+    private static void moveSlot(Context ctx, String siteId, int from, int to) {
+        boolean sessionLost = (to <= 0);
+        if (to > 0) {
+            File srcDir = webViewDataDir(ctx, AccountRouter.processSuffixFor(siteId, from));
+            File dstDir = webViewDataDir(ctx, AccountRouter.processSuffixFor(siteId, to));
+            boolean moved = false;
+            try {
+                moved = !srcDir.exists() || srcDir.renameTo(dstDir);
+            } catch (Exception ignored) {
+            }
+            if (!moved) {
+                deleteRecursively(srcDir);
+                sessionLost = true;
+            }
+            // Snapshot cookie ikut akunnya.
+            moveFile(snapshotFile(ctx, siteId, from), snapshotFile(ctx, siteId, to));
+        } else {
+            // Pindah ke slot 0: sesi TIDAK BISA masuk dir "main"
+            // (dipakai bersama semua akun-1) — akun ini login lagi.
+            // Flag clear-on-open memastikan sesi akun-1 lama tidak
+            // bocor ke akun ini saat dibuka.
+            deleteRecursively(webViewDataDir(ctx, AccountRouter.processSuffixFor(siteId, from)));
+            deleteSnapshotFile(ctx, siteId, from);
+            setClearOnOpen(ctx, siteId, 0);
+        }
+        // Flag clear-on-open ikut akunnya.
+        moveFile(clearFlagFile(ctx, siteId, from), clearFlagFile(ctx, siteId, to));
+        // Kuota ikut akunnya. Kuota yang sesinya hilang dianggap
+        // basi — dihapus, bukan dipindah. Avatar ikut akunnya.
+        if (sessionLost) Store.clearQuota(ctx, siteId, to);
+        else Store.moveQuota(ctx, siteId, from, to);
+        moveFile(AvatarStore.avatarFile(ctx, siteId, from),
+                AvatarStore.avatarFile(ctx, siteId, to));
+    }
+
+    /** Pindahkan satu file kecil (rename; kalau gagal, salin lalu hapus sumber). */
+    private static void moveFile(File src, File dst) {
+        try {
+            if (src == null || !src.exists()) return;
+            if (dst != null && dst.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                dst.delete();
+            }
+            if (src.renameTo(dst)) return;
+            // Fallback: salin byte per byte (file-file ini kecil).
+            try (FileInputStream in = new FileInputStream(src);
+                 FileOutputStream out = new FileOutputStream(dst)) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            }
+            //noinspection ResultOfMethodCallIgnored
+            src.delete();
+        } catch (Exception ignored) {
+        }
+    }
+
     // ---- clear-on-open flags (per-account logout of a slot that is not open now) ----
 
     private static File clearFlagFile(Context ctx, String siteId, int index) {

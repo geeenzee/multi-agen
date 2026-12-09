@@ -333,6 +333,11 @@ public class ChatActivity extends AppCompatActivity {
                 return true;
             }
         });
+        // v1.0.6 — download dari WebView (DownloadManager untuk
+        // https, blob reader untuk blob:). Video TETAP diputar
+        // in-page di dalam WebView — TIDAK ADA ACTION_VIEW/pemutar
+        // eksternal di sini (permintaan user 2026-12-09 03:15 WIB).
+        DownloadHelper.attach(this, webView);
         webContainer.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -380,6 +385,58 @@ public class ChatActivity extends AppCompatActivity {
                 != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_AUDIO);
         }
+    }
+
+    /**
+     * v1.0.6 — PERBAIKAN ROUTING (bug laporan user 2026-12-09 03:21 WIB:
+     * "aku pencet Flow malah kebuka Muse").
+     *
+     * Root cause: AccountRouter.openAccount() memakai
+     * FLAG_ACTIVITY_REORDER_TO_FRONT untuk akun-1 semua provider.
+     * ChatActivity.providerId() hanya membaca provider dari getIntent()
+     * saat onCreate — dan ChatActivity TIDAK punya onNewIntent. Jadi
+     * setelah chat Muse dibuka, ketuk Flow hanya membawa activity
+     * lama ke depan; intent Flow yang baru diabaikan, getIntent()
+     * tetap Muse, WebView tetap menampilkan Muse. Akun slot 2/3
+     * kebal karena activity-nya hardcode fixedProvider().
+     *
+     * Perbaikan: saat intent baru datang, setIntent(intent) supaya
+     * providerId()/accountIndex()/tabUrl() membaca provider baru,
+     * lalu muat ulang WebView untuk provider itu + perbarui judul.
+     * Logika muatnya sama seperti loadInitialPage (clear-on-open +
+     * cookie-swap fallback) supaya sesi yang baru dihapus tetap
+     * dihormati. Tidak membuat instance ganda (activity yang sama
+     * dipakai ulang), tombol back tetap finish() ke Home.
+     */
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        // Akun baru ini sekarang "ada" di daftar Pesan/Kontak.
+        Store.markOpened(this, providerId(), accountIndex());
+        pageLoaded = false;
+        pageFailed = false;
+        pendingQuotaRefresh = false;
+        if (titleView != null) {
+            titleView.setText(tabTitle() + " · " + providerShortName());
+        }
+        if (webView == null) return;
+        final Runnable load = () -> webView.loadUrl(tabUrl());
+        if (AccountSession.consumeClearOnOpen(this, providerId(), accountIndex())) {
+            AccountSession.clearLiveSession(() -> runOnUiThread(() -> {
+                Toast.makeText(this, "Sesi sudah dihapus — silakan login lagi.",
+                        Toast.LENGTH_LONG).show();
+                load.run();
+            }));
+            return;
+        }
+        if (AccountSession.isFallbackMode(this)) {
+            int prev = intent.getIntExtra(AccountRouter.EXTRA_PREV_ACCOUNT, -1);
+            AccountSession.switchSlotFallback(this, providerId(), prev, accountIndex(),
+                    () -> runOnUiThread(load));
+            return;
+        }
+        load.run();
     }
 
     private String providerShortName() {

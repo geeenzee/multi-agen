@@ -7,6 +7,10 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- v1.0.6: tulis file blob langsung hanya di bawah API 29;
+         API 29+ pakai MediaStore (tanpa izin ini). -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
 
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
@@ -48,6 +52,17 @@
         <activity android:name=".Gemini3Activity" android:process=":gemini3" android:launchMode="singleTop" android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" android:exported="false" />
         <activity android:name=".Gpt2Activity" android:process=":gpt2" android:launchMode="singleTop" android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" android:exported="false" />
         <activity android:name=".Gpt3Activity" android:process=":gpt3" android:launchMode="singleTop" android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" android:exported="false" />
+
+        <!-- v1.0.6: buka file unduhan di bawah API 29 (API 29+ pakai URI MediaStore). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="id.multiagen.app.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 
 </manifest>

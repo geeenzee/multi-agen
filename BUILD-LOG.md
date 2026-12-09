@@ -665,3 +665,54 @@ didelegasikan) DIBATALKAN user ("Bukan") — drawer tidak disentuh.
 
 ### Catatan: perbaikan video-temp v1.7.10 AI G — TIDAK BERLAKU di Multi Agen
 - Multi Agen tidak punya kode download sama sekali (tidak ada DownloadListener / DownloadManager / DownloadHelper; grep kosong). Mengetuk video di chat Muse di Multi Agen tidak menyimpan file apa pun ke Download — jadi tidak ada file video yang numpuk dan tidak ada yang perlu dipindah ke temp. Tidak dipaksakan.
+
+## v1.0.6 — Paritas AI G v1.7.12–v1.7.14 + Download/Unduhan + Avatar + Perbaikan routing (permintaan user 2026-12-09 03:15 + 03:17 + 03:21 WIB)
+
+### 1. Hapus akun BENAR-BENAR (paritas AI G v1.7.14) — BUG DITEMUKAN + DIPERBAIKI
+- Bug lama (ditemukan lewat baca kode, bukan tebakan): 🗑 di Kontak memanggil `Store.deleteAccount` yang hanya menghapus entri array akun + data dir — TAPI `openedAccounts` (daftar akun yang tampil di Pesan/Kontak) TIDAK PERNAH diperbarui, kuota (`"provider:index"`) tidak digeser, member grup tidak diperbaiki, dan data dir slot di atasnya tidak ikut pindah. Akibatnya kartu akun yang dihapus TETAP TAMPIL sebagai hantu (nama default "Muse AI 3", kuota lama), akun yang geser kehilangan sesi, dan grup bisa mengirim ke akun yang salah. Persis bug AI G sebelum v1.7.14.
+- Akun 1 (index 0) dulu malah DIBLOKIR total ("Akun pertama tidak bisa dihapus").
+- Perbaikan (paritas AI G v1.7.14, diadaptasi — nama class/file Multi Agen berbeda):
+  - `AccountSession.deleteAccount(ctx, siteId, index)` (BARU): (1) wipe slot yang dihapus dulu (index 0 → `setClearOnOpen` + hapus snapshot, TIDAK PERNAH hapus dir "main" yang dipakai bersama semua akun-1; index >0 → `deleteAccountDataDir` + hapus flag lama), hapus avatar + kuota slot itu; (2) geser slot di atasnya turun satu lewat `moveSlot` (rename dir WebView `app_webview_<suffix>` → suffix slot bawah, snapshot cookie + flag clear-on-open + kuota + avatar ikut pindah; kalau dir tidak bisa di-rename, sesi akun itu dihapus saja — login lagi, TIDAK BOLEH ada sesi nyasar ke slot salah; pindah ke slot 0 → sesi tidak bisa masuk dir "main", akun itu login lagi + `setClearOnOpen` supaya sesi akun-1 lama tidak bocor); (3) `Store.deleteAccount` (entri array dihapus → nama geser), `Store.shiftKeysAfterDelete` (kunci `openedAccounts` + `pendingMessages`: yang dihapus dibuang, di atasnya -1), `Store.fixMembersForDeletedAccount` (member yang dihapus dibuang, di atasnya geser, grup kosong ikut dihapus + pesannya), active di-clamp mengikuti akunnya.
+  - `Store.deleteAccount` sekarang MENGIZINKAN index 0 (guard `index <= 0` → `index < 0`).
+  - `MainActivity.showDeleteAccountDialog` (ganti `confirmDeleteAccount`): judul "Hapus akun \"…\"?", pesan menjelaskan akun hilang dari Pesan + Kontak dan login/sesi/nama/avatar/kuota ikut dihapus, tombol "Hapus akun".
+  - Saya → "Aksi akun" → "Hapus sesi" TIDAK DIUBAH (logout saja, kartu tetap ada).
+- Penalaran alur (belum dites di HP): hapus #3 → hilang dari Pesan+Kontak; hapus #2 dari 3 akun → #3 tampil sebagai #2 dengan nama/avatar/sesi/kuota yang benar; hapus #1 → #2 jadi #1 (nama+avatar tetap, login lagi) dan #3 jadi #2 (sesi utuh); hapus satu-satunya akun → provider tampil "Belum ada akun".
+
+### 2. Teks dialog (paritas AI G v1.7.14) — SEBAGIAN SUDAH BENAR, 2 BUG DIPERBAIKI
+- Tema aplikasi `Theme.AppCompat.NoActionBar` (TERANG) → dialog AlertDialog default bertema terang. EditText di dialog rename / buat-grup / tambah-site / impor-cookie TIDAK PERNAH di-set warnanya → teks default gelap → SUDAH BENAR, tidak diubah.
+- Bug yang ditemukan (kelas yang sama seperti AI G): CheckBox anggota di dialog "Buat Grup Chat" di-set `setTextColor(Color.WHITE)` eksplisit → nama anggota putih di atas dialog putih = TIDAK KELIHATAN. Diubah ke `#111827`.
+- Bonus sekelas: teks Log debug di dialog "Log debug" warnanya `#D1D5DB` (abu terang) di atas dialog putih — hampir tidak terbaca. Diubah ke `#111827`.
+
+### 3. Download + Unduhan (BARU)
+- `DownloadHelper.java` (BARU, ~430 baris, dipangkas dari AI G): `attach(context, webView)` — DownloadListener + JS bridge `MultiAgenBlob`.
+  - https/http → DownloadManager ke `Download/Multi Agen/<nama>`, cookie + User-Agent WebView diteruskan (download login tetap jalan), notifikasi sistem + toast hasil (sukses/gagal, lewat BroadcastReceiver).
+  - blob: (lampiran chat Muse) → dibaca lewat JS di halaman itu sendiri (fetch → FileReader → base64 per chunk 512 KB) lalu ditulis app ke `Download/Multi Agen` lewat MediaStore (API 29+) / file langsung (di bawah 29). Nama asli dicari dari `<a download>` / teks kartu lampiran; watchdog 90 detik kalau bacaan macet; file setengah jadi dihapus kalau gagal. Batasan jujur: kalau halaman sudah me-revoke blob-nya, download gagal — ketuk lagi tombol download-nya.
+- `DownloadsList.java` (BARU, dipangkas dari AI G): daftar terbaru dulu, HANYA folder `Download/Multi Agen` (MediaStore RELATIVE_PATH di API 29+, list dir di bawahnya); buka file (APK → installer, lainnya → viewer + MIME); hapus file (ContentResolver.delete / File.delete).
+- `DownloadsDialog.java` (BARU, dipangkas dari AI G): dialog "Unduhan" dari tab Saya — ketuk baris untuk membuka, 🗑 per baris untuk menghapus (dengan konfirmasi), tombol "Perbarui" menyegarkan di tempat.
+- `ChatActivity`: `DownloadHelper.attach(this, webView)` sekali per WebView (sebelum halaman dimuat).
+- Manifest: FileProvider `id.multiagen.app.fileprovider` (buka file di bawah API 29) + `res/xml/file_paths.xml`; `WRITE_EXTERNAL_STORAGE` maxSdkVersion 28 (tulis blob langsung hanya di bawah API 29).
+- Ukuran: v1.0.5 685.059 byte (669 KB) → v1.0.6 699.527 byte (683 KB), +14 KB — JAUH di bawah batas +0,5 MB.
+
+### 4. Video TETAP di web (permintaan user 03:15 WIB — TIDAK ADA ACTION_VIEW untuk video)
+- ChatActivity sebelumnya TIDAK PUNYA DownloadListener / ACTION_VIEW sama sekali — video sudah diputar in-page di WebView. v1.0.6 TIDAK menambah jalur "buka video di pemutar" apa pun: tidak ada `openVideo`, tidak ada `openAfter`, tidak ada ACTION_VIEW di `ChatActivity` / `DownloadHelper` (grep: hanya ada di komentar + di `DownloadsList.openFile` untuk MEMBUKA FILE UNDUHAN dari Unduhan — itu disengaja user, bukan video chat). Mengetuk video di chat Muse tetap memutar in-page; yang masuk DownloadListener HANYALAH ketukan tombol download yang disengaja. Tidak ada video-temp seperti AI G v1.7.10 karena Multi Agen tidak pernah menyimpan video tontonan ke Download (tidak ada yang numpuk).
+
+### 5. Custom avatar per akun (BARU, tambahan user 03:17 WIB — paritas AI G v1.7.12)
+- `AvatarStore.java` (BARU, mirror AI G): `getFilesDir()/avatars/<site>_<index>.jpg`, downscale center-crop 256x256 JPEG kualitas 85, `hasAvatar` / `deleteAvatar` / `saveAvatar` / `loadCircularAvatar`.
+- `MainActivity.avatarView`: kalau ada avatar custom → ImageView lingkaran (SATU sumber yang sama untuk Pesan + Kontak); kalau tidak → lingkaran huruf seperti dulu. Ukuran tampil TIDAK DIUBAH: tetap 48dp (AI G 40dp, Multi Agen 48dp — yang dipertahankan adalah "ukuran tidak berubah", bukan angkanya).
+- Dialog rename (Kontak → ✎): tombol "Ganti Avatar" (teal `#0F766E`, picker galeri `GetContent image/*`) + "Hapus Avatar" (abu `#374151`, HANYA tampil kalau avatar custom sudah ada).
+- Avatar ikut pergeseran + penghapusan akun: `AccountSession.moveSlot` memindahkan file avatar (`moveFile(avatarFile(from), avatarFile(to))`), `deleteAccount` menghapus avatar slot yang dihapus — TIDAK ADA avatar tertukar antar akun.
+
+### 6. Perbaikan routing Flow→Muse (URGENT, laporan user 03:21 WIB — bug sekelas AI G v1.7.11)
+- Root cause (terverifikasi di source): `AccountRouter.openAccount()` memakai `FLAG_ACTIVITY_REORDER_TO_FRONT` untuk akun-1 semua provider; `ChatActivity.providerId()` hanya membaca provider dari `getIntent()` saat `onCreate`, dan ChatActivity TIDAK punya `onNewIntent`. Akibatnya buka chat Muse dulu lalu ketuk Flow → activity lama dibawa ke depan, intent Flow diabaikan, `getIntent()` tetap Muse → WebView tetap menampilkan Muse. Akun slot 2/3 kebal karena activity-nya hardcode `fixedProvider()`.
+- Perbaikan (`ChatActivity.onNewIntent`, BARU): `setIntent(intent)` + `Store.markOpened` akun baru + reset state halaman + perbarui judul + muat ulang WebView ke `tabUrl()` provider baru — dengan logika muat yang sama seperti `loadInitialPage` (clear-on-open + cookie-swap fallback) supaya sesi yang baru dihapus tetap dihormati. Tidak membuat instance ganda, tombol back tetap `finish()` ke Home. `AccountRouter` TIDAK DIUBAH. Slot 2/3 tidak berubah perilakunya (8 activity slot mewarisi `onNewIntent` ini tapi `providerId()`-nya mengembalikan `fixedProvider()` — URL yang dimuat tetap provider slot itu sendiri).
+
+### 7. Yang TIDAK berubah
+- Tetap max 3 akun/provider, kuota Muse, parallel group chat, import/copy cookie, export chat, debug log. AI G, Real G, Tauri tidak disentuh. Tidak di-install ke HP, tidak di-upload, TIDAK di-release ke GitHub (aturan: user harus diberitahu dulu dan mencoba APK sebelum rilis GitHub apa pun).
+
+### Build v1.0.6 (verifikasi lapis 1)
+- Perintah: `cd ~/workspace/multi-agent-native && HOME=/root JAVA_HOME=/home/hatch/jdk17 JAVA_TOOL_OPTIONS="-Djava.net.preferIPv4Stack=true -Djava.net.preferIPv6Addresses=false" /home/hatch/gradle-8.9/bin/gradle --no-daemon assembleRelease` — BUILD SUCCESSFUL in 3m 3s (42 actionable tasks: 13 executed, 29 up-to-date).
+- Build pertama GAGAL 1 error kompilasi (`DownloadsDialog.java:110`: `rebuildList` dipakai di dalam inisialisasinya sendiri — variabel final lokal tidak boleh dirujuk dari dalam anonymous class saat inisialisasi) — diperbaiki dengan holder array `Runnable[1]`, build ke-2 sukses.
+- APK: `app/build/outputs/apk/release/app-arm64-v8a-release.apk`, 699.527 byte (683 KB), SHA-256 `0a3b66b79b68d057caa0bbfed805023e5427164d7b970683416ecc9249098679`.
+- aapt2 badging: package `id.multiagen.app`, versionCode 7, versionName 1.0.6, minSdk 24, targetSdk 36, label "Multi Agen". `unzip -t` OK, `apksigner verify` OK (1 signer, debug).
+- String di classes.dex: "Hapus akun" ×2, "Unduhan" ×1, "MultiAgenBlob" ×2, "Ganti Avatar" ×1, "onNewIntent" ×1. Mapping R8 membuktikan class baru ada (`AvatarStore.saveAvatar`, `DownloadHelper.attach`, `DownloadsDialog.dp` — nama ter-obfuscate, wajar untuk release build). FileProvider terkonfirmasi di manifest APK (`androidx.core.content.FileProvider`, authorities `id.multiagen.app.fileprovider`).
+- Status: BELUM dites di HP.

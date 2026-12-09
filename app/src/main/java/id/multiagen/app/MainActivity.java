@@ -3,8 +3,10 @@ package id.multiagen.app;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.TextUtils;
@@ -17,12 +19,15 @@ import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 
@@ -77,6 +82,24 @@ public class MainActivity extends AppCompatActivity {
     private Button navMessages, navContacts, navMe;
     private final Map<String, Boolean> sectionCollapsed = new HashMap<>();
     private boolean quotaAutoFetched = false;
+
+    /** v1.0.6 — picker galeri untuk "Ganti Avatar" (Kontak → ✎). */
+    private String pendingAvatarProvider;
+    private int pendingAvatarIndex = -1;
+    private final ActivityResultLauncher<String> avatarPickerLauncher =
+            registerForActivityResult(new ActivityResultContracts.GetContent(),
+                    (Uri uri) -> {
+                        if (uri == null || pendingAvatarProvider == null
+                                || pendingAvatarIndex < 0) return;
+                        boolean ok = AvatarStore.saveAvatar(this,
+                                pendingAvatarProvider, pendingAvatarIndex, uri);
+                        Toast.makeText(this, ok ? "Avatar diganti."
+                                        : "Gagal menyimpan avatar.",
+                                Toast.LENGTH_SHORT).show();
+                        pendingAvatarProvider = null;
+                        pendingAvatarIndex = -1;
+                        showTab(TAB_CONTACTS);
+                    });
 
     private int dp(int value) {
         return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
@@ -294,6 +317,14 @@ public class MainActivity extends AppCompatActivity {
         return d;
     }
 
+    /** v1.0.6 — background pill warna solid (tombol dialog avatar). */
+    private GradientDrawable pillBg(String color) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(Color.parseColor(color));
+        d.setCornerRadius(dp(8));
+        return d;
+    }
+
     private Button circleButton(String label) {
         Button b = new Button(this);
         b.setText(label);
@@ -425,22 +456,34 @@ public class MainActivity extends AppCompatActivity {
         return row;
     }
 
-    /** Avatar bulat: huruf awal nama di warna provider + titik online. */
+    /**
+     * Avatar bulat: foto custom (kalau ada, satu sumber yang sama
+     * untuk Pesan + Kontak — v1.0.6) atau huruf awal nama di warna
+     * provider; titik online di pojok. Ukuran tampil tetap 48dp.
+     */
     private View avatarView(AccountRef ref) {
         FrameLayout wrap = new FrameLayout(this);
         wrap.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
-        TextView av = new TextView(this);
-        String name = Store.getAccountName(this, ref.provider.id, ref.index);
-        av.setText(name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase());
-        av.setTextSize(20);
-        av.setTypeface(null, android.graphics.Typeface.BOLD);
-        av.setTextColor(Color.WHITE);
-        av.setGravity(Gravity.CENTER);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(ref.provider.badgeColor);
-        bg.setShape(GradientDrawable.OVAL);
-        av.setBackground(bg);
-        wrap.addView(av, new FrameLayout.LayoutParams(dp(48), dp(48)));
+        Bitmap custom = AvatarStore.loadCircularAvatar(this,
+                ref.provider.id, ref.index, dp(48));
+        if (custom != null) {
+            ImageView iv = new ImageView(this);
+            iv.setImageBitmap(custom);
+            wrap.addView(iv, new FrameLayout.LayoutParams(dp(48), dp(48)));
+        } else {
+            TextView av = new TextView(this);
+            String name = Store.getAccountName(this, ref.provider.id, ref.index);
+            av.setText(name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase());
+            av.setTextSize(20);
+            av.setTypeface(null, android.graphics.Typeface.BOLD);
+            av.setTextColor(Color.WHITE);
+            av.setGravity(Gravity.CENTER);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(ref.provider.badgeColor);
+            bg.setShape(GradientDrawable.OVAL);
+            av.setBackground(bg);
+            wrap.addView(av, new FrameLayout.LayoutParams(dp(48), dp(48)));
+        }
         // titik online: hijau kalau ada cookie login (hanya bisa dicek untuk akun 1 di proses ini)
         boolean online = false;
         if (ref.index == 0) {
@@ -836,7 +879,7 @@ public class MainActivity extends AppCompatActivity {
         edit.setOnClickListener(v -> showRenameDialog(ref));
         top.addView(edit);
         Button del = iconButton("🗑");
-        del.setOnClickListener(v -> confirmDeleteAccount(ref));
+        del.setOnClickListener(v -> showDeleteAccountDialog(ref));
         top.addView(del);
         card.addView(top);
 
@@ -912,6 +955,51 @@ public class MainActivity extends AppCompatActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(0, dp(8), 0, 0);
         form.addView(tagInput, lp);
+        // v1.0.6 — avatar custom per akun (paritas AI G v1.7.12):
+        // satu sumber untuk Pesan + Kontak; "Hapus Avatar" hanya
+        // tampil kalau avatar custom sudah ada.
+        LinearLayout avatarRow = new LinearLayout(this);
+        avatarRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ap.setMargins(0, dp(12), 0, 0);
+        Button changeAvatar = new Button(this);
+        changeAvatar.setText("Ganti Avatar");
+        changeAvatar.setTextSize(12);
+        changeAvatar.setAllCaps(false);
+        changeAvatar.setTextColor(Color.WHITE);
+        changeAvatar.setBackground(pillBg("#0F766E"));
+        changeAvatar.setPadding(dp(14), dp(8), dp(14), dp(8));
+        changeAvatar.setOnClickListener(v -> {
+            pendingAvatarProvider = ref.provider.id;
+            pendingAvatarIndex = ref.index;
+            try {
+                avatarPickerLauncher.launch("image/*");
+            } catch (Exception e) {
+                Toast.makeText(this, "Tidak bisa membuka galeri.",
+                        Toast.LENGTH_SHORT).show();
+            }
+        });
+        avatarRow.addView(changeAvatar);
+        if (AvatarStore.hasAvatar(this, ref.provider.id, ref.index)) {
+            Button deleteAvatar = new Button(this);
+            deleteAvatar.setText("Hapus Avatar");
+            deleteAvatar.setTextSize(12);
+            deleteAvatar.setAllCaps(false);
+            deleteAvatar.setTextColor(Color.WHITE);
+            deleteAvatar.setBackground(pillBg("#374151"));
+            deleteAvatar.setPadding(dp(14), dp(8), dp(14), dp(8));
+            LinearLayout.LayoutParams dap = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            dap.setMargins(dp(8), 0, 0, 0);
+            deleteAvatar.setOnClickListener(v -> {
+                AvatarStore.deleteAvatar(this, ref.provider.id, ref.index);
+                Toast.makeText(this, "Avatar dihapus.", Toast.LENGTH_SHORT).show();
+                showTab(TAB_CONTACTS);
+            });
+            avatarRow.addView(deleteAvatar, dap);
+        }
+        form.addView(avatarRow, ap);
         new AlertDialog.Builder(this)
                 .setTitle("Ubah akun")
                 .setView(form)
@@ -926,19 +1014,30 @@ public class MainActivity extends AppCompatActivity {
                 .show();
     }
 
-    private void confirmDeleteAccount(final AccountRef ref) {
-        if (ref.index == 0) {
-            Toast.makeText(this, "Akun pertama tidak bisa dihapus — hapus sesinya lewat menu ⋮ di chat.",
-                    Toast.LENGTH_LONG).show();
-            return;
-        }
+    /**
+     * v1.0.6 — HAPUS AKUN beneran (paritas AI G v1.7.14). Dulu 🗑
+     * hanya menghapus sesi/data dir + entri array, TAPI
+     * "openedAccounts" tidak pernah diperbarui — kartu akun yang
+     * dihapus TETAP TAMPIL di Pesan + Kontak sebagai hantu (nama
+     * default, kuota lama). Sekarang AccountSession.deleteAccount:
+     * sesi + nama + avatar + kuota hilang, slot di atasnya geser
+     * turun satu (sesi/nama/kuota/avatar ikut pindah, tidak ada
+     * lubang, tidak ada akun tertukar), member grup diperbaiki.
+     * Beda dengan "Hapus sesi" di Saya → "Aksi akun" (logout saja,
+     * kartu tetap ada) — itu TIDAK diubah.
+     */
+    private void showDeleteAccountDialog(final AccountRef ref) {
+        final String name = Store.getAccountName(this, ref.provider.id, ref.index);
         new AlertDialog.Builder(this)
-                .setTitle("Hapus akun?")
-                .setMessage("Akun \"" + Store.getAccountName(this, ref.provider.id, ref.index)
-                        + "\" dan sesinya akan dihapus.")
-                .setPositiveButton("Hapus", (d, which) -> {
-                    AccountSession.deleteAccountDataDir(this, ref.provider.id, ref.index);
-                    Store.deleteAccount(this, ref.provider.id, ref.index);
+                .setTitle("Hapus akun \"" + name + "\"?")
+                .setMessage("Akun ini akan hilang dari Pesan dan Kontak. "
+                        + "Login, sesi, nama, avatar, dan kuota tersimpannya ikut dihapus. "
+                        + "Akun lain tidak berubah.")
+                .setPositiveButton("Hapus akun", (d, which) -> {
+                    AccountSession.deleteAccount(this, ref.provider.id, ref.index);
+                    Toast.makeText(this, "Akun \"" + name + "\" dihapus.",
+                            Toast.LENGTH_SHORT).show();
+                    DebugLog.log(this, "Akun", "akun dihapus dari Kontak: " + name);
                     showTab(TAB_CONTACTS);
                 })
                 .setNegativeButton("Batal", null)
@@ -967,7 +1066,10 @@ public class MainActivity extends AppCompatActivity {
                 allRefs.add(new AccountRef(p, i));
                 CheckBox cb = new CheckBox(this);
                 cb.setText(Store.getAccountName(this, p.id, i) + " (" + p.shortName + ")");
-                cb.setTextColor(Color.WHITE);
+                // v1.0.6 — dialog AlertDialog default bertema TERANG:
+                // teks putih di atas dialog putih tidak kelihatan
+                // (bug yang sama seperti AI G sebelum v1.7.14).
+                cb.setTextColor(Color.parseColor("#111827"));
                 form.addView(cb);
                 boxes.add(cb);
             }
@@ -1054,6 +1156,7 @@ public class MainActivity extends AppCompatActivity {
         list.addView(actionsTitle);
         list.addView(meButton("Pilih akun — salin / impor cookie / hapus sesi",
                 v -> showAccountActionsDialog()));
+        list.addView(meButton("Unduhan", v -> DownloadsDialog.show(this)));
         list.addView(meButton("Lihat log debug", v -> showDebugLog()));
         list.addView(meButton("Hapus kuota tersimpan", v -> {
             for (Providers.Provider p : Providers.all(this)) {
@@ -1219,7 +1322,10 @@ public class MainActivity extends AppCompatActivity {
     private void showDebugLog() {
         TextView tv = new TextView(this);
         tv.setText(DebugLog.read(this));
-        tv.setTextColor(Color.parseColor("#D1D5DB"));
+        // v1.0.6 — dialog AlertDialog default bertema TERANG: teks
+        // abu terang #D1D5DB di atas dialog putih hampir tidak
+        // terbaca; ubah ke gelap.
+        tv.setTextColor(Color.parseColor("#111827"));
         tv.setTextSize(11);
         tv.setPadding(dp(16), dp(12), dp(16), dp(12));
         ScrollView sv = new ScrollView(this);
